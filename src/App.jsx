@@ -78,6 +78,16 @@ function estimateOneRM(kg, scheme) {
 
 const WEEK = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
 
+// Week dates are stored as "DD.MM.YYYY" (toLocaleDateString("he-IL")). Comparing those strings
+// directly is WRONG (e.g. "02.02.2026" sorts before "26.01.2026" lexicographically even though
+// it's a later date) — always sort/compare via this key instead.
+function dateSortKey(d) {
+  const m = (d || "").match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  if (!m) return d || "";
+  const [, dd, mm, yyyy] = m;
+  return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+}
+
 /* ---------- storage ---------- */
 const load = (k, fb) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch { return fb; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { console.error(e); return false; } };
@@ -317,13 +327,22 @@ function LiftChart({ lift, points }) {
       <text x={padL - 5} y={padT + 4} textAnchor="end" fontSize={9} fill="#6B675E">{maxKg} kg</text>
       {minKg !== maxKg && <text x={padL - 5} y={H - padB + 4} textAnchor="end" fontSize={9} fill="#6B675E">{minKg} kg</text>}
       {n > 1 && <polyline points={polyPts} fill="none" stroke={color} strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" />}
-      {points.map((p, i) => (
-        <g key={i}>
-          <circle cx={xs[i]} cy={toY(p.kg)} r={4.5} fill={color} />
-          <text x={xs[i]} y={toY(p.kg) - 8} textAnchor="middle" fontSize={9.5} fill={color} fontWeight="700">{p.kg}</text>
-          <text x={xs[i]} y={H - padB + 16} textAnchor="middle" fontSize={8} fill="#6B675E">{p.shortDate}</text>
-        </g>
-      ))}
+      {points.map((p, i) => {
+        const fstyle = p.feeling ? feelingStyle(p.feeling) : null;
+        const showsVariation = p.variation && p.variation !== lift;
+        const tip = [showsVariation ? p.variation : null, `${p.kg} kg`, p.feeling || null, p.date || null].filter(Boolean).join(" · ");
+        return (
+          <g key={i}>
+            <circle cx={xs[i]} cy={toY(p.kg)} r={4.5} fill={color} stroke={fstyle ? fstyle.border : "#fff"} strokeWidth={fstyle ? 2.5 : 1.5}>
+              <title>{tip}</title>
+            </circle>
+            <text x={xs[i]} y={toY(p.kg) - 8} textAnchor="middle" fontSize={9.5} fill={color} fontWeight="700">
+              {p.kg}{showsVariation && <tspan fontSize={7.5} fontWeight="400"> *</tspan>}
+            </text>
+            <text x={xs[i]} y={H - padB + 16} textAnchor="middle" fontSize={8} fill="#6B675E">{p.shortDate}</text>
+          </g>
+        );
+      })}
     </svg>
   );
 }
@@ -971,6 +990,69 @@ function buildPrevWeekSummary(wk) {
   return lines.join("\n");
 }
 
+/* ---------- shared lift history builder (Progress + Analysis tabs) ----------
+   Builds per-canonical-lift session history from BOTH independent workouts
+   (main AND secondary slots) and group-class days (main + secondary strength
+   movements from that day's analysis). Uses ONLY actually-logged weights —
+   never the planned/prescribed number — so trends reflect what really
+   happened, not what was programmed. */
+function buildLiftHistory(weeks) {
+  const history = {}; // lift -> [{ date, variation, source, slot, plannedKg, loggedKg, feeling }]
+  const add = (lift, entry) => {
+    if (!history[lift]) history[lift] = [];
+    history[lift].push(entry);
+  };
+
+  [...weeks].reverse().forEach((wk) => {
+    // Independent sessions — both main and secondary lifts count
+    (wk.workouts?.independentWorkouts || []).forEach((iw) => {
+      if (isMobilityWorkout(iw)) return;
+      const sLog = wk.logs?.[iw.day]?.STRENGTH || {};
+      ["main", "secondary"].forEach((slot) => {
+        const mv = iw[slot];
+        if (!mv?.name) return;
+        const lift = mapLiftToMain(mv.name);
+        if (!lift) return;
+        const slotLog = sLog[slot] || {};
+        // "main" supports the legacy flat log shape (actualResult/feeling); secondary never had one
+        const rawKgStr = slotLog.kg || (slot === "main" ? sLog.actualResult : "") || "";
+        const kgNums = rawKgStr.match(/\d+(?:\.\d+)?/g);
+        const loggedKg = kgNums?.length ? parseFloat(kgNums[kgNums.length - 1]) : null;
+        const feeling = slotLog.feeling || (slot === "main" ? sLog.feeling : "") || "";
+        add(lift, {
+          date: wk.date, variation: mv.name, source: "independent", slot,
+          plannedKg: parseFloat(mv.kg) || null, loggedKg, feeling,
+        });
+      });
+    });
+
+    // Group-class days — the gym's own main/secondary strength movement, when logged.
+    // There is no AI-prescribed load here, so these only count once an actual kg is logged.
+    (wk.workouts?.week || []).filter((d) => d.type === "קבוצה").forEach((d) => {
+      const analysisDay = (wk.analysis?.days || []).find((ad) => ad.day === d.day);
+      const groupWorkout = buildGroupWorkout(analysisDay);
+      const sLog = wk.logs?.[d.day]?.STRENGTH || {};
+      ["main", "secondary"].forEach((slot) => {
+        const mv = groupWorkout?.[slot];
+        if (!mv?.name) return;
+        const lift = mapLiftToMain(mv.name);
+        if (!lift) return;
+        const slotLog = sLog[slot] || {};
+        const rawKgStr = slotLog.kg || "";
+        const kgNums = rawKgStr.match(/\d+(?:\.\d+)?/g);
+        const loggedKg = kgNums?.length ? parseFloat(kgNums[kgNums.length - 1]) : null;
+        if (!loggedKg) return;
+        add(lift, {
+          date: wk.date, variation: mv.name, source: "group", slot,
+          plannedKg: null, loggedKg, feeling: slotLog.feeling || "",
+        });
+      });
+    });
+  });
+
+  return history;
+}
+
 /* ---------- main app ---------- */
 export default function App() {
   const [tab, setTab] = useState("week");
@@ -1541,6 +1623,19 @@ Instructions:
     setWeekChat({ open: false, messages: [], busy: false }); setWeekNotes("");
   };
 
+  // Clears the working area to start building the NEXT week's plan — the current week is
+  // already saved in "weeks" and stays fully available (and loggable) under "היסטוריה".
+  const planNextWeek = () => {
+    const prevDate = weeks.find((w) => w.id === activeWeekId)?.date;
+    resetWeek();
+    setStatus({
+      type: "ok",
+      text: prevDate
+        ? `השבוע מ-${prevDate} נשמר בהיסטוריה ואפשר לתעד בו תוצאות בכל שלב — בוא נתכנן את השבוע הבא.`
+        : "בוא נתכנן שבוע חדש.",
+    });
+  };
+
   const [historyResetConfirm, setHistoryResetConfirm] = useState(false);
   const [coachSummary, setCoachSummary] = useState(null);
   const [coachBusy, setCoachBusy] = useState(false);
@@ -1712,6 +1807,22 @@ ${prLines ? `שיאים אחרונים: ${prLines}` : ""}
         {/* ══ WEEK TAB ══ */}
         {tab === "week" && (
           <>
+            {/* plan-ahead banner — build next week's plan without waiting for this one to finish */}
+            {workouts && !editingWeekId && (
+              <div style={{
+                display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10,
+                border: `1.5px dashed ${C.blue}`, borderRadius: 8, padding: "10px 14px", marginBottom: 14,
+              }}>
+                <span style={{ fontSize: 13, color: C.blue, fontWeight: 600 }}>
+                  יש לך שבוע פעיל{(() => {
+                    const d = weeks.find((w) => w.id === activeWeekId)?.date;
+                    return d ? ` · ${d}` : "";
+                  })()} — הוא ימשיך להישמר ולהיות זמין לתיעוד בלשונית "היסטוריה".
+                </span>
+                <Btn small onClick={planNextWeek}>📅 תכנן שבוע הבא</Btn>
+              </div>
+            )}
+
             {/* previous-week memory indicator */}
             {(() => {
               const ref = editingWeekId
@@ -2004,7 +2115,7 @@ ${prLines ? `שיאים אחרונים: ${prLines}` : ""}
                     />
                   )}
                 </div>
-                <Btn small onClick={resetWeek}>שבוע חדש</Btn>
+                <Btn small onClick={planNextWeek}>📅 תכנן שבוע הבא</Btn>
               </>
             )}
           </>
@@ -2319,119 +2430,98 @@ ${prLines ? `שיאים אחרונים: ${prLines}` : ""}
         )}
         {/* ══ PROGRESS TAB ══ */}
         {tab === "progress" && (() => {
-          // Collect per canonical lift, grouping all variations via mapLiftToMain (same logic as analysis tab)
-          // byDate: lift → { [date]: { kg, variations: Set } } — keeps MAX kg when same week has multiple sessions
-          const byDate = {};
-          [...weeks].reverse().forEach((wk) => {
-            if (!Array.isArray(wk.workouts?.independentWorkouts)) return;
-            wk.workouts.independentWorkouts.forEach((iw) => {
-              if (!iw.main?.name) return;
-              const lift = mapLiftToMain(iw.main.name); // null = excluded (push press, RDL, etc.)
-              if (!lift) return;
-              // Prefer actual logged kg (new: main.kg; legacy: actualResult); fall back to planned kg
-              const sLog = wk.logs?.[iw.day]?.STRENGTH || {};
-              const rawKgStr = sLog.main?.kg || sLog.actualResult || "";
-              const kgNums = rawKgStr.match(/\d+(?:\.\d+)?/g);
-              let kg = kgNums?.length ? parseFloat(kgNums[kgNums.length - 1]) : null;
-              if (!kg || isNaN(kg)) kg = parseFloat(iw.main?.kg);
-              if (!kg || isNaN(kg)) return;
-              if (!byDate[lift]) byDate[lift] = {};
-              const existing = byDate[lift][wk.date];
-              if (!existing || kg > existing.kg) {
-                byDate[lift][wk.date] = {
-                  kg,
-                  variations: existing ? new Set([...existing.variations, iw.main.name]) : new Set([iw.main.name]),
-                };
-              } else {
-                existing.variations.add(iw.main.name);
+          const liftHistory = buildLiftHistory(weeks);
+
+          // One point per date per lift: the max ACTUAL logged kg that date (never the planned number),
+          // from independent sessions AND group-class days alike.
+          const progressData = {};
+          LIFTS.forEach((lift) => {
+            const logged = (liftHistory[lift] || []).filter((s) => s.loggedKg);
+            if (!logged.length) return;
+            const byDate = {};
+            logged.forEach((s) => {
+              const cur = byDate[s.date];
+              if (!cur || s.loggedKg > cur.kg) {
+                byDate[s.date] = { kg: s.loggedKg, variation: s.variation, feeling: s.feeling, source: s.source };
               }
             });
+            progressData[lift] = Object.entries(byDate)
+              .sort(([a], [b]) => dateSortKey(a).localeCompare(dateSortKey(b)))
+              .map(([date, v]) => ({ date, shortDate: date.slice(0, 5), ...v }));
           });
 
-          // Convert to sorted point arrays; order cards by canonical LIFTS order
-          const progressData = {};
-          Object.entries(byDate).forEach(([lift, dateMap]) => {
-            progressData[lift] = Object.entries(dateMap)
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([date, { kg, variations }]) => ({ date, shortDate: date.slice(5), kg, variations: [...variations] }));
-          });
-          const liftKeys = LIFTS.filter((l) => progressData[l]);
+          const liftKeys = LIFTS.filter((l) => progressData[l]?.length);
           const hasData = liftKeys.length > 0;
           return (
             <>
-              <h2 style={{ fontSize: 17, margin: "0 0 16px", fontWeight: 900 }}>
+              <h2 style={{ fontSize: 17, margin: "0 0 4px", fontWeight: 900 }}>
                 <Plate color={C.blue} />התקדמות לאורך זמן
               </h2>
+              <p style={{ fontSize: 12.5, color: C.sub, margin: "0 0 16px", lineHeight: 1.6 }}>
+                הגרפים מציגים רק משקלים שתיעדת בפועל (לא משקלים מתוכננים) — מאימונים עצמאיים וגם מימי קבוצה. עברו עם העכבר / הקישו על נקודה לפרטים מלאים; * ליד המספר מציין תרגיל שונה מהשם הראשי (למשל Power Clean תחת Clean).
+              </p>
               {!hasData && (
                 <Card>
                   <p style={{ margin: 0, color: C.sub, lineHeight: 1.7 }}>
-                    עוד אין נתוני התקדמות. לאחר שתבנה מספר שבועות, הגרפים יופיעו כאן עם המשקלים המתוכננים לכל ליפט מרכזי.
+                    עוד אין משקלים מתועדים בפועל. תעד תוצאה אחרי כל אימון (כפתור "שמור תיעוד") כדי שהגרפים יתמלאו בנתונים אמיתיים.
                   </p>
                 </Card>
               )}
               {liftKeys.map((lift) => {
                 const points = progressData[lift];
                 const color = LIFT_COLORS[lift] || C.blue;
-                const latest = points[points.length - 1]?.kg;
-                const first = points[0]?.kg;
-                const delta = points.length > 1 ? latest - first : null;
-                // Collect all unique variation names across all weeks for this lift
-                const allVariations = [...new Set(points.flatMap((p) => p.variations).filter((v) => v !== lift))];
+                const latest = points[points.length - 1];
+                const first = points[0];
+                const delta = points.length > 1 ? latest.kg - first.kg : null;
+                const current1RM = parseFloat(profile.rms[lift]) || null;
+                const independentCount = points.filter((p) => p.source === "independent").length;
+                const groupCount = points.filter((p) => p.source === "group").length;
+                const variations = [...new Set(points.map((p) => p.variation).filter((v) => v !== lift))];
                 return (
                   <Card key={lift} accent={color}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, flexWrap: "wrap", gap: 8 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, flexWrap: "wrap", gap: 8 }}>
                       <span style={{ fontWeight: 800, fontSize: 15 }}>{lift}</span>
                       <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-                        <span style={{ fontSize: 13, color: C.sub }}>{points.length} אימון{points.length !== 1 ? "ים" : ""}</span>
                         {delta !== null && (
                           <span style={{ fontSize: 13, fontWeight: 700, color: delta >= 0 ? C.green : C.red }}>
                             {delta >= 0 ? "+" : ""}{delta} ק"ג
                           </span>
                         )}
-                        <span style={{ fontSize: 14, fontWeight: 900, color }}>{latest} ק"ג</span>
+                        <span style={{ fontSize: 14, fontWeight: 900, color }}>{latest.kg} ק"ג</span>
+                        {current1RM > 0 && (
+                          <span style={{ fontSize: 12, color: C.sub }}>({Math.round((latest.kg / current1RM) * 100)}% מ-1RM)</span>
+                        )}
                       </div>
                     </div>
-                    {allVariations.length > 0 && (
-                      <div style={{ fontSize: 11.5, color: C.sub, marginBottom: 8 }}>
-                        {allVariations.join(" · ")}
-                      </div>
-                    )}
+                    <div style={{ fontSize: 11.5, color: C.sub, marginBottom: 8, lineHeight: 1.6 }}>
+                      {points.length} נקוד{points.length === 1 ? "ה" : "ות"} נתונים
+                      {independentCount > 0 && groupCount > 0 && ` (${independentCount} מעצמאי · ${groupCount} מקבוצה)`}
+                      {groupCount > 0 && independentCount === 0 && ` (כולן מימי קבוצה)`}
+                      {variations.length > 0 && ` · וריאציות: ${variations.join(", ")}`}
+                    </div>
                     {points.length === 1
-                      ? <p style={{ margin: 0, fontSize: 12.5, color: C.sub }}>נקודת נתונים אחת — הגרף יופיע לאחר אימון נוסף.</p>
+                      ? <p style={{ margin: 0, fontSize: 12.5, color: C.sub }}>נקודת נתונים אחת — הגרף יופיע לאחר תיעוד נוסף.</p>
                       : <LiftChart lift={lift} points={points} />
                     }
                   </Card>
                 );
               })}
+              {hasData && liftKeys.length < LIFTS.length && (
+                <Card>
+                  <p style={{ margin: 0, fontSize: 12.5, color: C.sub, lineHeight: 1.7 }}>
+                    ליפטים נוספים שעדיין אין להם תיעוד בפועל: {LIFTS.filter((l) => !liftKeys.includes(l)).join(", ")}.
+                  </p>
+                </Card>
+              )}
             </>
           );
         })()}
 
         {/* ══ ANALYSIS TAB ══ */}
         {tab === "analysis" && (() => {
-          // Build per-lift session history — map variations to canonical LIFTS names
-          const liftHistory = {}; // canonicalLift → [{date, variation, plannedKg, loggedKg, feeling}]
-          [...weeks].reverse().forEach((wk) => {
-            (wk.workouts?.independentWorkouts || []).forEach((iw) => {
-              if (isMobilityWorkout(iw) || !iw.main?.name) return;
-              const rawName = iw.main.name;
-              const lift = mapLiftToMain(rawName); // null = unknown/excluded
-              if (!lift) return;
-              const sLog = wk.logs?.[iw.day]?.STRENGTH || {};
-              const rawKgStr = sLog.main?.kg || sLog.actualResult || "";
-              const kgNums = rawKgStr.match(/\d+(?:\.\d+)?/g);
-              const loggedKg = kgNums?.length ? parseFloat(kgNums[kgNums.length - 1]) : null;
-              const feeling = sLog.main?.feeling || sLog.feeling || "";
-              if (!liftHistory[lift]) liftHistory[lift] = [];
-              liftHistory[lift].push({
-                date: wk.date,
-                variation: rawName, // keep original for breakdown display
-                plannedKg: parseFloat(iw.main?.kg) || null,
-                loggedKg,
-                feeling,
-              });
-            });
-          });
+          // Same canonical history as the Progress tab — includes secondary lifts
+          // and group-class days, not just independent main lifts.
+          const liftHistory = buildLiftHistory(weeks);
 
           const prHistory = profile.prHistory || [];
 
@@ -2572,7 +2662,7 @@ ${prLines ? `שיאים אחרונים: ${prLines}` : ""}
                     {(() => {
                       const chartPoints = sessions
                         .filter((s) => s.loggedKg)
-                        .map((s) => ({ kg: s.loggedKg, shortDate: s.date ? s.date.slice(5) : "" }));
+                        .map((s) => ({ kg: s.loggedKg, shortDate: s.date ? s.date.slice(0, 5) : "", date: s.date, variation: s.variation, feeling: s.feeling }));
                       if (chartPoints.length < 2) return null;
                       return (
                         <div style={{ marginBottom: 10 }}>
