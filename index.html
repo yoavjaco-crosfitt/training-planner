@@ -2,11 +2,22 @@
 <html lang="he" dir="rtl">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="תכנון ומעקב אימוני כוח עצמאיים משלימים לאימוני הקבוצה — עם AI אישי" />
+    <meta name="theme-color" content="#1C1B18" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="מתכנן אימונים" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>מתכנן האימונים של יואב</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;900&display=swap" rel="stylesheet" />
-    <style>@keyframes tp-spin { to { transform: rotate(360deg); } }</style>
+    <style>
+      @keyframes tp-spin { to { transform: rotate(360deg); } }
+      * { -webkit-tap-highlight-color: transparent; }
+      button { touch-action: manipulation; }
+    </style>
   </head>
   <body style="margin:0">
     <div id="root"></div>
