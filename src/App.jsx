@@ -565,6 +565,7 @@ export default function App() {
           </div>
         )}
 
+        <div className="tp-tab-content" key={tab}>
         {tab === "week" && (
           <WeekTab
             tips={tips}
@@ -605,6 +606,7 @@ export default function App() {
             coachSummary={coachSummary} coachBusy={coachBusy} generateCoachSummary={generateCoachSummary}
           />
         )}
+        </div>
 
       </main>
     </div>

@@ -25,7 +25,7 @@ export function Btn({ children, onClick, primary, disabled, small }) {
 
 export function Card({ children, accent }) {
   return (
-    <div style={{
+    <div className="tp-card" style={{
       background: C.card, border: `1.5px solid ${C.line}`,
       borderInlineStart: accent ? `5px solid ${accent}` : `1.5px solid ${C.line}`,
       borderRadius: 10, padding: "16px 18px", marginBottom: 14,

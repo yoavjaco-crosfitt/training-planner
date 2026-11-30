@@ -6,6 +6,7 @@ import { ChatArea } from "../components/ChatArea.jsx";
 import { WorkoutCard } from "../components/WorkoutCard.jsx";
 import { WorkoutLogPanel, GroupFlatLog } from "../components/LoggingPanels.jsx";
 import { InsightsCard } from "../components/InsightsCard.jsx";
+import { TodayCard } from "../components/TodayCard.jsx";
 
 const patternHe = { squat: "סקוואט", hinge: "הינג'", push: "דחיקה", pull: "משיכה", olympic: "אולימפי", run: "ריצה", core: "ליבה" };
 
@@ -42,6 +43,17 @@ export function WeekTab({
         }}>
           מצב עריכה — האימון הנבנה יחליף את השבוע השמור. תוצאות שנרשמו נשמרות.
         </div>
+      )}
+
+      {workouts && !editingWeekId && (
+        <TodayCard
+          weekPlan={workouts.week}
+          independentWorkouts={workouts.independentWorkouts}
+          analysisDays={analysis?.days}
+          getChatState={getChatState} toggleChat={toggleChat} sendChat={sendChat}
+          currentWeekLogs={currentWeekLogs} saveLog={saveLog} activeWeekId={activeWeekId}
+          onExplicitSave={onExplicitSave} checkPR={checkPR}
+        />
       )}
 
       <InsightsCard tips={tips} />
