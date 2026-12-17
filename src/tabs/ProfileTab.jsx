@@ -1,9 +1,12 @@
+import { useMemo } from "react";
 import { C } from "../lib/theme.js";
 import { Btn, Card } from "../components/Atoms.jsx";
 import { LIFTS } from "../lib/lifts.js";
 import { exportBackup, importBackupFromFile } from "../lib/storage.js";
+import { buildLiftProgressSeries, buildWeeklyVolume } from "../lib/progressStats.js";
+import { ProgressChart } from "../components/ProgressChart.jsx";
 
-export function ProfileTab({ profile, setProfile }) {
+export function ProfileTab({ profile, setProfile, workouts }) {
   const setRM = (lift, v) => setProfile((p) => ({ ...p, rms: { ...p.rms, [lift]: v } }));
 
   const handleImport = async (file) => {
@@ -16,8 +19,33 @@ export function ProfileTab({ profile, setProfile }) {
     border: `1.5px solid ${C.line}`, background: C.bg, color: C.ink, width: 90, boxSizing: "border-box",
   };
 
+  const liftSeries = useMemo(() => buildLiftProgressSeries(workouts || []), [workouts]);
+  const weeklyVolume = useMemo(() => buildWeeklyVolume(workouts || []), [workouts]);
+  const liftsWithData = Object.keys(liftSeries).filter((l) => liftSeries[l].length >= 2);
+
   return (
     <div>
+      {(liftsWithData.length > 0 || weeklyVolume.length >= 2) && (
+        <Card accent={C.green}>
+          <div style={{ fontWeight: 800, marginBottom: 10 }}>התקדמות</div>
+          {weeklyVolume.length >= 2 && (
+            <ProgressChart
+              label="נפח אימונים שבועי"
+              unit=""
+              points={weeklyVolume.map((w) => ({ date: w.week, value: w.count }))}
+            />
+          )}
+          {liftsWithData.map((lift) => (
+            <ProgressChart
+              key={lift}
+              label={`1RM מוערך — ${lift}`}
+              unit=" ק״ג"
+              points={liftSeries[lift].map((p) => ({ date: p.date, value: p.value }))}
+            />
+          ))}
+        </Card>
+      )}
+
       <Card accent={C.blue}>
         <div style={{ fontWeight: 800, marginBottom: 10 }}>1RM ידועים</div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>

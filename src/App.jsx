@@ -5,8 +5,11 @@ import { load, save } from "./lib/storage.js";
 import { callClaude, callClaudeWithRaw } from "./lib/claudeApi.js";
 import { normalizeParsedWorkout } from "./lib/workoutSchema.js";
 import { loadCoachMemory, mergeCoachMemoryUpdate, buildCoachMemoryContext } from "./lib/coachMemory.js";
+import { normalizeWeekPlan } from "./lib/weekPlan.js";
 import { buildParseWorkoutContent } from "./prompts/parseWorkoutPrompt.js";
 import { buildCoachChatSystemPrompt } from "./prompts/coachChatPrompt.js";
+import { buildGenerateWeekPrompt } from "./prompts/generateWeekPrompt.js";
+import { buildPlanChatSystemPrompt } from "./prompts/planChatPrompt.js";
 
 import { ErrorBoundary } from "./components/ErrorBoundary.jsx";
 import { BottomNav } from "./components/BottomNav.jsx";
@@ -14,6 +17,7 @@ import { BottomNav } from "./components/BottomNav.jsx";
 import { HomeTab } from "./tabs/HomeTab.jsx";
 import { LogTab } from "./tabs/LogTab.jsx";
 import { CoachTab } from "./tabs/CoachTab.jsx";
+import { PlanTab } from "./tabs/PlanTab.jsx";
 import { ProfileTab } from "./tabs/ProfileTab.jsx";
 
 export default function App() {
@@ -22,15 +26,21 @@ export default function App() {
   const [workouts, setWorkouts] = useState(() => load("workoutLog", []));
   const [profile, setProfile] = useState(() => load("profile", { rms: {}, equipment: "" }));
   const [chatMessages, setChatMessages] = useState(() => load("coachChatHistory", []));
+  const [plan, setPlan] = useState(() => load("weekPlan", null));
+  const [planChatMessages, setPlanChatMessages] = useState(() => load("planChatHistory", []));
 
   const [pendingWorkout, setPendingWorkout] = useState(null);
   const [parseBusy, setParseBusy] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planChatBusy, setPlanChatBusy] = useState(false);
   const [status, setStatus] = useState(null);
 
   useEffect(() => { save("workoutLog", workouts); }, [workouts]);
   useEffect(() => { save("profile", profile); }, [profile]);
   useEffect(() => { save("coachChatHistory", chatMessages); }, [chatMessages]);
+  useEffect(() => { save("weekPlan", plan); }, [plan]);
+  useEffect(() => { save("planChatHistory", planChatMessages); }, [planChatMessages]);
 
   const parseWorkout = async ({ images, textInput }) => {
     setParseBusy(true);
@@ -82,6 +92,49 @@ export default function App() {
     setChatBusy(false);
   };
 
+  const generatePlan = async () => {
+    setPlanBusy(true);
+    setStatus(null);
+    try {
+      const prompt = buildGenerateWeekPrompt({ recentWorkouts: workouts, coachMemory: loadCoachMemory(), profile });
+      const result = await callClaude([{ role: "user", content: prompt }], 4000);
+      setPlan(normalizeWeekPlan(result));
+      setPlanChatMessages([]);
+    } catch (e) {
+      setStatus({ type: "err", text: "בניית התוכנית נכשלה: " + e.message });
+    }
+    setPlanBusy(false);
+  };
+
+  const sendPlanChat = async (text) => {
+    if (!plan) return;
+    const newMessages = [...planChatMessages, { role: "user", text }];
+    setPlanChatMessages(newMessages);
+    setPlanChatBusy(true);
+
+    const systemPrompt = buildPlanChatSystemPrompt({ plan });
+    const apiMessages = [];
+    planChatMessages.forEach((m, i) => {
+      if (m.role === "user") {
+        apiMessages.push({ role: "user", content: i === 0 ? `${systemPrompt}\n\n---\n\nיואב: ${m.text}` : m.text });
+      } else {
+        apiMessages.push({ role: "assistant", content: m.rawJson || m.text });
+      }
+    });
+    apiMessages.push({ role: "user", content: planChatMessages.length === 0 ? `${systemPrompt}\n\n---\n\nיואב: ${text}` : text });
+
+    try {
+      const { parsed: result, raw } = await callClaudeWithRaw(apiMessages, 3000);
+      setPlanChatMessages([...newMessages, { role: "assistant", text: result.message || raw, rawJson: raw }]);
+      if (result.action === "update" && result.days) {
+        setPlan(normalizeWeekPlan({ days: result.days, weekRationale: result.weekRationale || plan.weekRationale }));
+      }
+    } catch (e) {
+      setPlanChatMessages([...newMessages, { role: "assistant", text: "שגיאה: " + e.message }]);
+    }
+    setPlanChatBusy(false);
+  };
+
   return (
     <ErrorBoundary>
       <div dir="rtl" style={{ background: C.bg, minHeight: "100vh", fontFamily: "'Heebo','Segoe UI',system-ui,sans-serif", color: C.ink, paddingBottom: 76 }}>
@@ -115,7 +168,13 @@ export default function App() {
             )}
             {tab === "log" && <LogTab workouts={workouts} />}
             {tab === "coach" && <CoachTab messages={chatMessages} onSend={sendCoachMessage} busy={chatBusy} />}
-            {tab === "profile" && <ProfileTab profile={profile} setProfile={setProfile} />}
+            {tab === "plan" && (
+              <PlanTab
+                plan={plan} generateBusy={planBusy} onGenerate={generatePlan}
+                chatMessages={planChatMessages} onSendChat={sendPlanChat} chatBusy={planChatBusy}
+              />
+            )}
+            {tab === "profile" && <ProfileTab profile={profile} setProfile={setProfile} workouts={workouts} />}
           </div>
         </main>
 

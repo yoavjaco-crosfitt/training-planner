@@ -8,7 +8,8 @@ import { fileToResizedBase64 } from "../lib/claudeApi.js";
 export function QuickLogCard({ onParse, busy }) {
   const [images, setImages] = useState([]);
   const [text, setText] = useState("");
-  const fileRef = useRef(null);
+  const cameraRef = useRef(null);
+  const galleryRef = useRef(null);
 
   const addFiles = async (files) => {
     const arr = [];
@@ -61,9 +62,12 @@ export function QuickLogCard({ onParse, busy }) {
       )}
 
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <input ref={fileRef} type="file" accept="image/*" capture="environment" multiple hidden
+        <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden
           onChange={(e) => { addFiles([...e.target.files]); e.target.value = ""; }} />
-        <Btn onClick={() => fileRef.current?.click()} disabled={busy}>📷 צלם לוח</Btn>
+        <input ref={galleryRef} type="file" accept="image/*" multiple hidden
+          onChange={(e) => { addFiles([...e.target.files]); e.target.value = ""; }} />
+        <Btn onClick={() => cameraRef.current?.click()} disabled={busy}>📷 צלם</Btn>
+        <Btn onClick={() => galleryRef.current?.click()} disabled={busy}>🖼️ העלה תמונות</Btn>
         <Btn primary onClick={submit} disabled={disabled}>
           {busy ? <Spinner label="מנתח…" /> : "נתח ושמור"}
         </Btn>
