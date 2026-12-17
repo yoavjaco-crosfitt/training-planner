@@ -15,9 +15,9 @@ export default defineConfig({
       },
       manifest: {
         id: "/",
-        name: "מתכנן האימונים של יואב",
-        short_name: "מתכנן אימונים",
-        description: "תכנון ומעקב אימוני כוח עצמאיים משלימים לאימוני הקבוצה",
+        name: "המאמן של יואב",
+        short_name: "המאמן",
+        description: "לוגינג מהיר של אימוני קרוספיט (תמונה/מלל) עם ניתוח AI ומאמן שיחתי אישי",
         lang: "he",
         dir: "rtl",
         start_url: "/",
