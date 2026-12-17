@@ -5,6 +5,7 @@ import { LIFTS } from "../lib/lifts.js";
 import { exportBackup, importBackupFromFile } from "../lib/storage.js";
 import { buildLiftProgressSeries, buildWeeklyVolume } from "../lib/progressStats.js";
 import { ProgressChart } from "../components/ProgressChart.jsx";
+import { supabase } from "../lib/supabaseClient.js";
 
 export function ProfileTab({ profile, setProfile, workouts }) {
   const setRM = (lift, v) => setProfile((p) => ({ ...p, rms: { ...p.rms, [lift]: v } }));
@@ -83,6 +84,11 @@ export function ProfileTab({ profile, setProfile, workouts }) {
             </span>
           </label>
         </div>
+      </Card>
+
+      <Card>
+        <div style={{ fontWeight: 800, marginBottom: 10 }}>חשבון</div>
+        <Btn onClick={() => supabase.auth.signOut()}>התנתק</Btn>
       </Card>
     </div>
   );
