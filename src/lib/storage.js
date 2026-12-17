@@ -21,7 +21,7 @@ export const save = (k, v) => {
 // Everything the app needs to fully reconstruct itself lives under a small set of
 // localStorage keys. Bundle them into one portable JSON file so data isn't only
 // one browser-storage-wipe away from being lost.
-const BACKUP_KEYS = ["profile", "weeks", "workingState"];
+const BACKUP_KEYS = ["profile", "workoutLog", "coachMemory", "coachChatHistory"];
 
 export function exportBackup() {
   const payload = {
