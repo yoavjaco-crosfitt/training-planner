@@ -7,9 +7,18 @@ export const load = (k, fb) => {
   }
 };
 
+// נקודת חיבור אופציונלית לסנכרון ענן — מוגדרת ע"י lib/cloudSync.js כשהמשתמש
+// מחובר, כדי שכל save() קיים (מכל רכיב באפליקציה) ידחוף אוטומטית לענן, בלי
+// לשנות את כל קריאות ה-save המפוזרות באפליקציה.
+let onSaveHook = null;
+export function setOnSaveHook(fn) {
+  onSaveHook = fn;
+}
+
 export const save = (k, v) => {
   try {
     localStorage.setItem(k, JSON.stringify(v));
+    if (onSaveHook) onSaveHook(k, v);
     return true;
   } catch (e) {
     console.error(e);
@@ -20,8 +29,9 @@ export const save = (k, v) => {
 // ---------- full-app backup / restore ----------
 // Everything the app needs to fully reconstruct itself lives under a small set of
 // localStorage keys. Bundle them into one portable JSON file so data isn't only
-// one browser-storage-wipe away from being lost.
-const BACKUP_KEYS = ["profile", "workoutLog", "coachMemory", "coachChatHistory"];
+// one browser-storage-wipe away from being lost. Also the set of keys synced to
+// the cloud (see lib/cloudSync.js).
+export const BACKUP_KEYS = ["profile", "workoutLog", "coachMemory", "coachChatHistory", "weekPlan", "planChatHistory"];
 
 export function exportBackup() {
   const payload = {

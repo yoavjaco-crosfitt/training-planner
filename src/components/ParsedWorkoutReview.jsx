@@ -44,11 +44,17 @@ export function ParsedWorkoutReview({ workout, onSave, onDiscard }) {
 
       <div style={{ fontSize: 13, fontWeight: 700, color: C.sub, marginBottom: 6 }}>תנועות</div>
       {w.movements.map((m, idx) => (
-        <div key={idx} style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 6 }}>
-          <input value={m.name} onChange={(e) => setMovement(idx, "name", e.target.value)} style={{ ...fieldStyle, width: 150 }} />
-          <input value={m.scheme} placeholder="סכמה" onChange={(e) => setMovement(idx, "scheme", e.target.value)} style={{ ...fieldStyle, width: 90 }} />
-          <input value={m.load} placeholder="משקל" onChange={(e) => setMovement(idx, "load", e.target.value)} style={{ ...fieldStyle, width: 80 }} />
-          <button onClick={() => removeMovement(idx)} style={{ border: "none", background: "none", color: C.red, cursor: "pointer", fontSize: 16 }}>✕</button>
+        <div key={idx} style={{
+          display: "grid", gridTemplateColumns: "1fr auto", gap: 6, alignItems: "center",
+          marginBottom: 8, paddingBottom: 8, borderBottom: `1px solid ${C.line}`,
+        }}>
+          <input value={m.name} onChange={(e) => setMovement(idx, "name", e.target.value)}
+            style={{ ...fieldStyle, width: "100%" }} />
+          <button onClick={() => removeMovement(idx)} style={{ border: "none", background: "none", color: C.red, cursor: "pointer", fontSize: 16, padding: "0 4px" }}>✕</button>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, gridColumn: "1 / -1" }}>
+            <input value={m.scheme} placeholder="סכמה" onChange={(e) => setMovement(idx, "scheme", e.target.value)} style={{ ...fieldStyle, width: "100%" }} />
+            <input value={m.load} placeholder="משקל" onChange={(e) => setMovement(idx, "load", e.target.value)} style={{ ...fieldStyle, width: "100%" }} />
+          </div>
         </div>
       ))}
 

@@ -5,8 +5,12 @@ import { load, save } from "./lib/storage.js";
 import { callClaude, callClaudeWithRaw } from "./lib/claudeApi.js";
 import { normalizeParsedWorkout } from "./lib/workoutSchema.js";
 import { loadCoachMemory, mergeCoachMemoryUpdate, buildCoachMemoryContext } from "./lib/coachMemory.js";
+import { normalizeWeekPlan } from "./lib/weekPlan.js";
+import { hasCheckedInToday, markCheckedInToday } from "./lib/dailyCheckin.js";
 import { buildParseWorkoutContent } from "./prompts/parseWorkoutPrompt.js";
-import { buildCoachChatSystemPrompt } from "./prompts/coachChatPrompt.js";
+import { buildCoachChatSystemPrompt, buildProactiveCheckinPrompt } from "./prompts/coachChatPrompt.js";
+import { buildGenerateWeekContent } from "./prompts/generateWeekPrompt.js";
+import { buildPlanChatSystemPrompt } from "./prompts/planChatPrompt.js";
 
 import { ErrorBoundary } from "./components/ErrorBoundary.jsx";
 import { BottomNav } from "./components/BottomNav.jsx";
@@ -14,6 +18,7 @@ import { BottomNav } from "./components/BottomNav.jsx";
 import { HomeTab } from "./tabs/HomeTab.jsx";
 import { LogTab } from "./tabs/LogTab.jsx";
 import { CoachTab } from "./tabs/CoachTab.jsx";
+import { PlanTab } from "./tabs/PlanTab.jsx";
 import { ProfileTab } from "./tabs/ProfileTab.jsx";
 
 export default function App() {
@@ -22,15 +27,21 @@ export default function App() {
   const [workouts, setWorkouts] = useState(() => load("workoutLog", []));
   const [profile, setProfile] = useState(() => load("profile", { rms: {}, equipment: "" }));
   const [chatMessages, setChatMessages] = useState(() => load("coachChatHistory", []));
+  const [plan, setPlan] = useState(() => load("weekPlan", null));
+  const [planChatMessages, setPlanChatMessages] = useState(() => load("planChatHistory", []));
 
   const [pendingWorkout, setPendingWorkout] = useState(null);
   const [parseBusy, setParseBusy] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planChatBusy, setPlanChatBusy] = useState(false);
   const [status, setStatus] = useState(null);
 
   useEffect(() => { save("workoutLog", workouts); }, [workouts]);
   useEffect(() => { save("profile", profile); }, [profile]);
   useEffect(() => { save("coachChatHistory", chatMessages); }, [chatMessages]);
+  useEffect(() => { save("weekPlan", plan); }, [plan]);
+  useEffect(() => { save("planChatHistory", planChatMessages); }, [planChatMessages]);
 
   const parseWorkout = async ({ images, textInput }) => {
     setParseBusy(true);
@@ -53,6 +64,23 @@ export default function App() {
     setStatus({ type: "ok", text: "האימון נשמר ✓" });
   };
 
+  // תמיד בונה רצף המתחיל ב-user ומתחלף כראוי, גם כשההודעה הראשונה בהיסטוריה
+  // היא פתיחה יזומה של המאמן (assistant) ולא הודעת משתמש — אם אין היסטוריה
+  // בכלל, מצרף את ה-system prompt לתוך הודעת המשתמש היחידה (אסור שני user ברצף).
+  const buildApiMessages = (systemPrompt, history, newText) => {
+    if (history.length === 0) {
+      return [{ role: "user", content: `${systemPrompt}\n\n---\n\nיואב: ${newText}` }];
+    }
+    return [
+      { role: "user", content: systemPrompt },
+      ...history.map((m) => ({
+        role: m.role === "user" ? "user" : "assistant",
+        content: m.role === "user" ? m.text : (m.rawJson || m.text),
+      })),
+      { role: "user", content: newText },
+    ];
+  };
+
   const sendCoachMessage = async (text) => {
     const newMessages = [...chatMessages, { role: "user", text }];
     setChatMessages(newMessages);
@@ -61,16 +89,7 @@ export default function App() {
     const systemPrompt = buildCoachChatSystemPrompt({
       coachMemory: loadCoachMemory(), recentWorkouts: workouts, profile,
     });
-
-    const apiMessages = [];
-    chatMessages.forEach((m, i) => {
-      if (m.role === "user") {
-        apiMessages.push({ role: "user", content: i === 0 ? `${systemPrompt}\n\n---\n\nיואב: ${m.text}` : m.text });
-      } else {
-        apiMessages.push({ role: "assistant", content: m.rawJson || m.text });
-      }
-    });
-    apiMessages.push({ role: "user", content: chatMessages.length === 0 ? `${systemPrompt}\n\n---\n\nיואב: ${text}` : text });
+    const apiMessages = buildApiMessages(systemPrompt, chatMessages, text);
 
     try {
       const { parsed: result, raw } = await callClaudeWithRaw(apiMessages, 1200);
@@ -80,6 +99,62 @@ export default function App() {
       setChatMessages([...newMessages, { role: "assistant", text: "שגיאה: " + e.message }]);
     }
     setChatBusy(false);
+  };
+
+  // פתיחה יזומה של המאמן — פעם ביום, בכניסה הראשונה לטאב "מאמן" באותו יום.
+  useEffect(() => {
+    if (tab !== "coach" || hasCheckedInToday() || chatBusy) return;
+    markCheckedInToday();
+    (async () => {
+      setChatBusy(true);
+      try {
+        const prompt = buildProactiveCheckinPrompt({ coachMemory: loadCoachMemory(), recentWorkouts: workouts, profile });
+        const { parsed: result, raw } = await callClaudeWithRaw([{ role: "user", content: prompt }], 500);
+        setChatMessages((prev) => [...prev, { role: "assistant", text: result.message || raw, rawJson: raw }]);
+      } catch {
+        // פתיחה יזומה היא "נחמד שיש" — כישלון שקט, בלי להציג שגיאה למשתמש
+      }
+      setChatBusy(false);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  const generatePlan = async (groupInput) => {
+    setPlanBusy(true);
+    setStatus(null);
+    try {
+      const content = buildGenerateWeekContent({
+        groupImages: groupInput?.images, groupText: groupInput?.text,
+        recentWorkouts: workouts, coachMemory: loadCoachMemory(), profile,
+      });
+      const result = await callClaude([{ role: "user", content }], 4500);
+      setPlan(normalizeWeekPlan(result));
+      setPlanChatMessages([]);
+    } catch (e) {
+      setStatus({ type: "err", text: "בניית התוכנית נכשלה: " + e.message });
+    }
+    setPlanBusy(false);
+  };
+
+  const sendPlanChat = async (text) => {
+    if (!plan) return;
+    const newMessages = [...planChatMessages, { role: "user", text }];
+    setPlanChatMessages(newMessages);
+    setPlanChatBusy(true);
+
+    const systemPrompt = buildPlanChatSystemPrompt({ plan });
+    const apiMessages = buildApiMessages(systemPrompt, planChatMessages, text);
+
+    try {
+      const { parsed: result, raw } = await callClaudeWithRaw(apiMessages, 3000);
+      setPlanChatMessages([...newMessages, { role: "assistant", text: result.message || raw, rawJson: raw }]);
+      if (result.action === "update" && result.days) {
+        setPlan(normalizeWeekPlan({ days: result.days, weekRationale: result.weekRationale || plan.weekRationale }));
+      }
+    } catch (e) {
+      setPlanChatMessages([...newMessages, { role: "assistant", text: "שגיאה: " + e.message }]);
+    }
+    setPlanChatBusy(false);
   };
 
   return (
@@ -115,7 +190,13 @@ export default function App() {
             )}
             {tab === "log" && <LogTab workouts={workouts} />}
             {tab === "coach" && <CoachTab messages={chatMessages} onSend={sendCoachMessage} busy={chatBusy} />}
-            {tab === "profile" && <ProfileTab profile={profile} setProfile={setProfile} />}
+            {tab === "plan" && (
+              <PlanTab
+                plan={plan} generateBusy={planBusy} onGenerate={generatePlan}
+                chatMessages={planChatMessages} onSendChat={sendPlanChat} chatBusy={planChatBusy}
+              />
+            )}
+            {tab === "profile" && <ProfileTab profile={profile} setProfile={setProfile} workouts={workouts} />}
           </div>
         </main>
 
