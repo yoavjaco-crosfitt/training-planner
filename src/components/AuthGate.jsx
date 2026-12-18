@@ -4,23 +4,26 @@ import { Btn, Card, Spinner } from "./Atoms.jsx";
 import { supabase } from "../lib/supabaseClient.js";
 import { initCloudSyncForUser, stopCloudSync } from "../lib/cloudSync.js";
 
-// שער התחברות — קישור קסם (magic link) במייל. Supabase בתוכנית החינמית (בלי
-// SMTP מותאם אישית) לא מאפשר לערוך את תבנית המייל כדי להציג קוד, אז אי אפשר
-// להשתמש בזרימת קוד חד-פעמי — המשתמש לוחץ על הקישור במייל וחוזר לכאן מחובר.
-//
-// זרימת ה-PKCE של Supabase שומרת "code verifier" ב-localStorage של האפליקציה
-// שממנה נשלחה הבקשה. באייפון, אפליקציה שהותקנה למסך הבית מחזיקה אחסון נפרד
-// מספארי, אז אם הקישור נפתח בספארי, אין שם את ה-verifier וההתחברות נכשלת -
-// גם אם "בעבר" זה נראה כאילו עבד. הפתרון: לאפשר למשתמש להדביק את הקישור מהמייל
-// ישירות כאן באפליקציה המותקנת (באותו מופע שבו נשלחה הבקשה), ואז מחלצים את
-// פרמטר ה-code ומחליפים אותו בסשן בעצמנו - בלי לצאת מהאפליקציה בכלל.
+// שער התחברות. שתי דרכים:
+// 1) אימייל + סיסמה (ברירת מחדל) - עובד לגמרי בתוך האפליקציה המותקנת, בלי
+//    לצאת ממנה ובלי תלות במייל בכלל. דורש לכבות "Confirm email" ב-Supabase
+//    (Authentication > Sign In / Providers > Email), אחרת ההרשמה דורשת אישור
+//    במייל שחוזרים לאותה בעיה של קישור.
+// 2) קישור קסם (magic link) במייל - אופציה משנית. קישור ברירת המחדל של
+//    Supabase (ללא SMTP מותאם) הוא .../auth/v1/verify?token=...&type=magiclink
+//    - *לא* קישור עם "code" מוכן. לכן מחלצים token+type ומאמתים ישירות מול
+//    supabase.auth.verifyOtp, בלי לפתוח את הקישור בדפדפן כלל (מה שהיה נכשל
+//    באפליקציה מותקנת על מסך הבית באייפון, שהאחסון שלה נפרד מספארי).
 export function AuthGate({ children }) {
   const [status, setStatus] = useState("loading"); // loading | signed-out | sent | signed-in
+  const [mode, setMode] = useState("password"); // password | link
   const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [pastedLink, setPastedLink] = useState("");
   const [busy, setBusy] = useState(false);
   const [linkBusy, setLinkBusy] = useState(false);
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
   const [syncNote, setSyncNote] = useState("");
 
   useEffect(() => {
@@ -46,6 +49,35 @@ export function AuthGate({ children }) {
     }
   };
 
+  const signIn = async () => {
+    if (!email.trim() || !password) return;
+    setBusy(true);
+    setError("");
+    setInfo("");
+    const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    setBusy(false);
+    if (err) {
+      setError(err.message?.includes("Invalid login credentials")
+        ? "אימייל או סיסמה שגויים. אם אין לך עדיין חשבון, לחץ \"הרשמה\" למטה."
+        : err.message);
+    }
+  };
+
+  const signUp = async () => {
+    if (!email.trim() || !password) return;
+    if (password.length < 6) { setError("הסיסמה צריכה להיות לפחות 6 תווים."); return; }
+    setBusy(true);
+    setError("");
+    setInfo("");
+    const { data, error: err } = await supabase.auth.signUp({ email: email.trim(), password });
+    setBusy(false);
+    if (err) { setError(err.message); return; }
+    if (!data?.session) {
+      setInfo("החשבון נוצר אבל נדרש אישור במייל לפני כניסה. כדי שזה יעבוד בלי לצאת מהאפליקציה: בלוח הבקרה של Supabase, תחת Authentication → Sign In / Providers → Email, כבה את \"Confirm email\", ואז נסה \"כניסה\" שוב.");
+    }
+    // אם יש session, onAuthStateChange כבר יטפל בזה
+  };
+
   const sendLink = async () => {
     if (!email.trim()) return;
     setBusy(true);
@@ -65,21 +97,39 @@ export function AuthGate({ children }) {
     setLinkBusy(true);
     setError("");
     try {
-      let code = null;
+      let code = null, token = null, type = "magiclink", accessToken = null, refreshToken = null;
       try {
         const url = new URL(raw);
         code = url.searchParams.get("code");
+        token = url.searchParams.get("token") || url.searchParams.get("token_hash");
+        type = url.searchParams.get("type") || type;
+        if (url.hash) {
+          const hashParams = new URLSearchParams(url.hash.replace(/^#/, ""));
+          accessToken = hashParams.get("access_token");
+          refreshToken = hashParams.get("refresh_token");
+        }
       } catch {
-        // לא URL תקין - ננסה לחלץ code=... ישירות מהטקסט
-        const match = raw.match(/[?&#]code=([^&\s]+)/);
-        if (match) code = decodeURIComponent(match[1]);
+        // לא URL תקין - ננסה לחלץ פרמטרים ישירות מהטקסט
+        const codeMatch = raw.match(/[?&]code=([^&\s]+)/);
+        if (codeMatch) code = decodeURIComponent(codeMatch[1]);
+        const tokenMatch = raw.match(/[?&]token(?:_hash)?=([^&\s]+)/);
+        if (tokenMatch) token = decodeURIComponent(tokenMatch[1]);
+        const typeMatch = raw.match(/[?&]type=([^&\s]+)/);
+        if (typeMatch) type = decodeURIComponent(typeMatch[1]);
       }
-      if (!code) {
+
+      let err = null;
+      if (accessToken && refreshToken) {
+        ({ error: err } = await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken }));
+      } else if (token) {
+        ({ error: err } = await supabase.auth.verifyOtp({ token_hash: token, type: type || "magiclink" }));
+      } else if (code) {
+        ({ error: err } = await supabase.auth.exchangeCodeForSession(code));
+      } else {
         setError("לא מצאתי קוד התחברות בקישור שהדבקת. ודא שהעתקת את הקישור המלא מהמייל.");
         setLinkBusy(false);
         return;
       }
-      const { error: err } = await supabase.auth.exchangeCodeForSession(code);
       setLinkBusy(false);
       if (err) { setError(err.message); return; }
       setPastedLink("");
@@ -119,9 +169,29 @@ export function AuthGate({ children }) {
       <div style={{ width: "100%", maxWidth: 360 }}>
         <Card accent={C.red}>
           <div style={{ fontWeight: 900, fontSize: 20, marginBottom: 4 }}>המאמן של יואב</div>
-          <div style={{ fontSize: 13, color: C.sub, marginBottom: 16 }}>התחברות עם אימייל כדי לסנכרן בין מכשירים</div>
+          <div style={{ fontSize: 13, color: C.sub, marginBottom: 16 }}>התחברות כדי לסנכרן בין מכשירים</div>
 
-          {status === "sent" ? (
+          {mode === "password" && status !== "sent" && (
+            <>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="האימייל שלך"
+                style={{ ...fieldStyle, marginBottom: 10 }} />
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="סיסמה"
+                style={{ ...fieldStyle, marginBottom: 10 }} onKeyDown={(e) => e.key === "Enter" && signIn()} />
+              <Btn primary disabled={busy || !email.trim() || !password} onClick={signIn}>
+                {busy ? <Spinner label="מתחבר…" /> : "כניסה"}
+              </Btn>
+              <div style={{ marginTop: 8 }}>
+                <Btn disabled={busy || !email.trim() || !password} onClick={signUp}>משתמש חדש? הרשמה</Btn>
+              </div>
+              <div style={{ fontSize: 12, color: C.sub, marginTop: 14 }}>
+                <span onClick={() => { setMode("link"); setError(""); setInfo(""); }} style={{ textDecoration: "underline", cursor: "pointer" }}>
+                  להתחבר בלי סיסמה, עם קישור במייל
+                </span>
+              </div>
+            </>
+          )}
+
+          {mode === "link" && status === "sent" && (
             <>
               <div style={{ fontSize: 14, color: C.ink, marginBottom: 10 }}>
                 שלחנו קישור התחברות ל-{email}.
@@ -142,16 +212,24 @@ export function AuthGate({ children }) {
               </div>
               <Btn onClick={() => { setStatus("signed-out"); setPastedLink(""); setError(""); }}>שלח לכתובת אחרת</Btn>
             </>
-          ) : (
+          )}
+
+          {mode === "link" && status !== "sent" && (
             <>
               <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="האימייל שלך"
                 style={{ ...fieldStyle, marginBottom: 10 }} onKeyDown={(e) => e.key === "Enter" && sendLink()} />
               <Btn primary disabled={busy || !email.trim()} onClick={sendLink}>
                 {busy ? <Spinner label="שולח…" /> : "שלח קישור התחברות"}
               </Btn>
+              <div style={{ fontSize: 12, color: C.sub, marginTop: 14 }}>
+                <span onClick={() => { setMode("password"); setError(""); setInfo(""); }} style={{ textDecoration: "underline", cursor: "pointer" }}>
+                  חזרה להתחברות עם סיסמה
+                </span>
+              </div>
             </>
           )}
 
+          {info && <div style={{ color: C.ink, background: C.greenSoft, borderRadius: 8, padding: "8px 10px", fontSize: 13, marginTop: 10 }}>{info}</div>}
           {error && <div style={{ color: C.red, fontSize: 13, marginTop: 10 }}>{error}</div>}
         </Card>
       </div>
