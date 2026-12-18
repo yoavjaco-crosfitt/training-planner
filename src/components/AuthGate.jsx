@@ -7,10 +7,19 @@ import { initCloudSyncForUser, stopCloudSync } from "../lib/cloudSync.js";
 // שער התחברות — קישור קסם (magic link) במייל. Supabase בתוכנית החינמית (בלי
 // SMTP מותאם אישית) לא מאפשר לערוך את תבנית המייל כדי להציג קוד, אז אי אפשר
 // להשתמש בזרימת קוד חד-פעמי — המשתמש לוחץ על הקישור במייל וחוזר לכאן מחובר.
+//
+// זרימת ה-PKCE של Supabase שומרת "code verifier" ב-localStorage של האפליקציה
+// שממנה נשלחה הבקשה. באייפון, אפליקציה שהותקנה למסך הבית מחזיקה אחסון נפרד
+// מספארי, אז אם הקישור נפתח בספארי, אין שם את ה-verifier וההתחברות נכשלת -
+// גם אם "בעבר" זה נראה כאילו עבד. הפתרון: לאפשר למשתמש להדביק את הקישור מהמייל
+// ישירות כאן באפליקציה המותקנת (באותו מופע שבו נשלחה הבקשה), ואז מחלצים את
+// פרמטר ה-code ומחליפים אותו בסשן בעצמנו - בלי לצאת מהאפליקציה בכלל.
 export function AuthGate({ children }) {
   const [status, setStatus] = useState("loading"); // loading | signed-out | sent | signed-in
   const [email, setEmail] = useState("");
+  const [pastedLink, setPastedLink] = useState("");
   const [busy, setBusy] = useState(false);
+  const [linkBusy, setLinkBusy] = useState(false);
   const [error, setError] = useState("");
   const [syncNote, setSyncNote] = useState("");
 
@@ -50,6 +59,37 @@ export function AuthGate({ children }) {
     setStatus("sent");
   };
 
+  const confirmPastedLink = async () => {
+    const raw = pastedLink.trim();
+    if (!raw) return;
+    setLinkBusy(true);
+    setError("");
+    try {
+      let code = null;
+      try {
+        const url = new URL(raw);
+        code = url.searchParams.get("code");
+      } catch {
+        // לא URL תקין - ננסה לחלץ code=... ישירות מהטקסט
+        const match = raw.match(/[?&#]code=([^&\s]+)/);
+        if (match) code = decodeURIComponent(match[1]);
+      }
+      if (!code) {
+        setError("לא מצאתי קוד התחברות בקישור שהדבקת. ודא שהעתקת את הקישור המלא מהמייל.");
+        setLinkBusy(false);
+        return;
+      }
+      const { error: err } = await supabase.auth.exchangeCodeForSession(code);
+      setLinkBusy(false);
+      if (err) { setError(err.message); return; }
+      setPastedLink("");
+      // onAuthStateChange יטפל בהמשך (handleSession) ברגע שהסשן נוצר
+    } catch (e) {
+      setLinkBusy(false);
+      setError(e?.message || "משהו השתבש בעיבוד הקישור.");
+    }
+  };
+
   if (status === "loading") {
     return <div style={{ padding: 40, textAlign: "center" }}><Spinner label="טוען…" /></div>;
   }
@@ -84,12 +124,23 @@ export function AuthGate({ children }) {
           {status === "sent" ? (
             <>
               <div style={{ fontSize: 14, color: C.ink, marginBottom: 10 }}>
-                שלחנו קישור התחברות ל-{email}. פתח את המייל ולחץ על הקישור - תתחבר אוטומטית.
+                שלחנו קישור התחברות ל-{email}.
+              </div>
+              <div style={{ fontSize: 13, color: C.ink, fontWeight: 700, marginBottom: 6 }}>
+                אם האפליקציה מותקנת על מסך הבית:
               </div>
               <div style={{ fontSize: 12, color: C.sub, marginBottom: 10 }}>
-                בטלפון: אם הקישור נפתח בספארי/כרום ולא באפליקציה המותקנת, אחרי ההתחברות שם פשוט פתח מחדש את האייקון של האפליקציה במסך הבית - ההתחברות אמורה להופיע גם שם.
+                אל תלחץ על הקישור ישירות - זה עלול לפתוח את ספארי/כרום הרגיל, שאין לו גישה לאפליקציה המותקנת. במקום זה: פתח את המייל, <b>העתק את כתובת הקישור</b> (לחיצה ארוכה על הקישור ← "העתק"), חזור לכאן והדבק אותו למטה ולחץ "התחבר".
               </div>
-              <Btn onClick={() => setStatus("signed-out")}>שלח לכתובת אחרת</Btn>
+              <textarea value={pastedLink} onChange={(e) => setPastedLink(e.target.value)} placeholder="הדבק כאן את הקישור מהמייל"
+                rows={3} style={{ ...fieldStyle, marginBottom: 8, fontFamily: "monospace", fontSize: 12, resize: "vertical" }} />
+              <Btn primary disabled={linkBusy || !pastedLink.trim()} onClick={confirmPastedLink}>
+                {linkBusy ? <Spinner label="מתחבר…" /> : "התחבר עם הקישור שהדבקתי"}
+              </Btn>
+              <div style={{ fontSize: 12, color: C.sub, margin: "12px 0 6px" }}>
+                אם אתה פותח את האפליקציה בדפדפן רגיל (לא מותקנת) - אפשר פשוט ללחוץ על הקישור במייל, זה יעבוד ישירות.
+              </div>
+              <Btn onClick={() => { setStatus("signed-out"); setPastedLink(""); setError(""); }}>שלח לכתובת אחרת</Btn>
             </>
           ) : (
             <>
