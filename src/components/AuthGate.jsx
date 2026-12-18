@@ -4,14 +4,12 @@ import { Btn, Card, Spinner } from "./Atoms.jsx";
 import { supabase } from "../lib/supabaseClient.js";
 import { initCloudSyncForUser, stopCloudSync } from "../lib/cloudSync.js";
 
-// שער התחברות — התחברות עם קוד חד-פעמי במייל (בלי צורך בהגדרת redirect URL
-// בסופהבייס, כי זה עובד זהה בכל preview/production ב-Vercel). אחרי התחברות,
-// מפעיל את סנכרון הענן ומרנדר את האפליקציה עצמה (children).
+// שער התחברות — קישור קסם (magic link) במייל. Supabase בתוכנית החינמית (בלי
+// SMTP מותאם אישית) לא מאפשר לערוך את תבנית המייל כדי להציג קוד, אז אי אפשר
+// להשתמש בזרימת קוד חד-פעמי — המשתמש לוחץ על הקישור במייל וחוזר לכאן מחובר.
 export function AuthGate({ children }) {
-  const [status, setStatus] = useState("loading"); // loading | signed-out | signed-in
-  const [step, setStep] = useState("email"); // email | code
+  const [status, setStatus] = useState("loading"); // loading | signed-out | sent | signed-in
   const [email, setEmail] = useState("");
-  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [syncNote, setSyncNote] = useState("");
@@ -35,28 +33,21 @@ export function AuthGate({ children }) {
       setStatus("signed-in");
     } else {
       stopCloudSync();
-      setStatus("signed-out");
+      setStatus((s) => (s === "sent" ? "sent" : "signed-out"));
     }
   };
 
-  const sendCode = async () => {
+  const sendLink = async () => {
     if (!email.trim()) return;
     setBusy(true);
     setError("");
-    const { error: err } = await supabase.auth.signInWithOtp({ email: email.trim(), options: { shouldCreateUser: true } });
+    const { error: err } = await supabase.auth.signInWithOtp({
+      email: email.trim(),
+      options: { shouldCreateUser: true, emailRedirectTo: window.location.origin },
+    });
     setBusy(false);
     if (err) { setError(err.message); return; }
-    setStep("code");
-  };
-
-  const verifyCode = async () => {
-    if (!code.trim()) return;
-    setBusy(true);
-    setError("");
-    const { error: err } = await supabase.auth.verifyOtp({ email: email.trim(), token: code.trim(), type: "email" });
-    setBusy(false);
-    if (err) { setError(err.message); return; }
-    // handleSession נקרא אוטומטית ע"י onAuthStateChange
+    setStatus("sent");
   };
 
   if (status === "loading") {
@@ -90,25 +81,23 @@ export function AuthGate({ children }) {
           <div style={{ fontWeight: 900, fontSize: 20, marginBottom: 4 }}>המאמן של יואב</div>
           <div style={{ fontSize: 13, color: C.sub, marginBottom: 16 }}>התחברות עם אימייל כדי לסנכרן בין מכשירים</div>
 
-          {step === "email" ? (
+          {status === "sent" ? (
             <>
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="האימייל שלך"
-                style={{ ...fieldStyle, marginBottom: 10 }} onKeyDown={(e) => e.key === "Enter" && sendCode()} />
-              <Btn primary disabled={busy || !email.trim()} onClick={sendCode}>
-                {busy ? <Spinner label="שולח…" /> : "שלח קוד התחברות"}
-              </Btn>
+              <div style={{ fontSize: 14, color: C.ink, marginBottom: 10 }}>
+                שלחנו קישור התחברות ל-{email}. פתח את המייל ולחץ על הקישור - תתחבר אוטומטית.
+              </div>
+              <div style={{ fontSize: 12, color: C.sub, marginBottom: 10 }}>
+                בטלפון: אם הקישור נפתח בספארי/כרום ולא באפליקציה המותקנת, אחרי ההתחברות שם פשוט פתח מחדש את האייקון של האפליקציה במסך הבית - ההתחברות אמורה להופיע גם שם.
+              </div>
+              <Btn onClick={() => setStatus("signed-out")}>שלח לכתובת אחרת</Btn>
             </>
           ) : (
             <>
-              <div style={{ fontSize: 13, color: C.sub, marginBottom: 8 }}>שלחנו קוד בן 6 ספרות ל-{email}</div>
-              <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="קוד מהמייל" inputMode="numeric"
-                style={{ ...fieldStyle, marginBottom: 10 }} onKeyDown={(e) => e.key === "Enter" && verifyCode()} />
-              <div style={{ display: "flex", gap: 8 }}>
-                <Btn primary disabled={busy || !code.trim()} onClick={verifyCode}>
-                  {busy ? <Spinner label="מאמת…" /> : "התחבר"}
-                </Btn>
-                <Btn onClick={() => setStep("email")} disabled={busy}>חזור</Btn>
-              </div>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="האימייל שלך"
+                style={{ ...fieldStyle, marginBottom: 10 }} onKeyDown={(e) => e.key === "Enter" && sendLink()} />
+              <Btn primary disabled={busy || !email.trim()} onClick={sendLink}>
+                {busy ? <Spinner label="שולח…" /> : "שלח קישור התחברות"}
+              </Btn>
             </>
           )}
 
